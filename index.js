@@ -62,7 +62,7 @@ if (process.env.SUPERADMIN_ENABLED === 'true') {
   mountSuperAdmin({app, enabled:process.env.SUPERADMIN_ENABLED, createRouter:createSuperAdminRouter, dependencies:{
     tokenService:require('./src/authorization/token-service').getConfiguredTokenService(), sequelize,
     Audit:createAuditAdapter(sequelize), User:require('./src/models/userModel'),
-    Role:require('./src/models/roleModel'), Client:require('./src/models/ClientModel'),
+    Role:require('./src/models/roleModel'), Client:require('./src/models/ClientModel'), Profile:require('./src/models/profileModel'),
     services:{campaign:require('./src/services/campaign/campaignService'),campaignModel:require('./src/models/campaignModel')},
   }});
 } else if (process.env.SUPERADMIN_ENABLED && process.env.SUPERADMIN_ENABLED !== 'false') {

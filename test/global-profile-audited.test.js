@@ -1,0 +1,23 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),{randomBytes}=require('node:crypto'),express=require('express');
+const {createTokenService}=require('../src/authorization/token-service'),{createAuditedAction}=require('../src/authorization/audit'),{createGlobalUserRouter}=require('../src/routes/users/globalUserRoutes');
+test('global profile edits are scoped, allowlisted and atomically audited',async t=>{
+ const tokenService=createTokenService({secret:randomBytes(32)});let role=37,failAudit=false,writes=0,revokeInTransaction=false,clientAvailable=true;const events=[];
+ const users=new Map([[7,{user_id:7,role_id:37,client_id:null,is_blocked:false}],[8,{user_id:8,role_id:1,client_id:5,is_blocked:false}],[9,{user_id:9,role_id:37,client_id:null,is_blocked:false}]]),roles=[{name:'student',role_id:1},{name:'admin',role_id:2},{name:'useradmin',role_id:3},{name:'superadmin',role_id:37}];
+ const sequelize={transaction:async fn=>{const tx={ops:[],LOCK:{UPDATE:'UPDATE'}};if(revokeInTransaction)role=2;const result=await fn(tx);tx.ops.forEach(op=>op());return result;}},Audit={create:async(event,{transaction})=>{if(failAudit)throw Error('synthetic failure');transaction.ops.push(()=>events.push(event));}};
+ const User={findByPk:async id=>id===7?{...users.get(7),role_id:role}:users.get(id)};
+ const Profile={findOne:async q=>[8,9].includes(q.where.user_id)?{first_name:'Synthetic',last_name:'User'}:null,update:async(_data,{transaction})=>{transaction.ops.push(()=>writes++);return [1];}};
+ const app=express();app.use(express.json());app.use('/users',createGlobalUserRouter({tokenService,User,Profile,loadRoles:async()=>roles,clientExists:async()=>clientAvailable,auditAction:createAuditedAction({sequelize,Audit})}));
+ const server=app.listen(0,'127.0.0.1');await new Promise((r,j)=>{server.once('listening',r);server.once('error',j)});t.after(()=>new Promise(r=>server.close(r)));
+ const base=`http://127.0.0.1:${server.address().port}/users`,headers={authorization:tokenService.sign({id:7,role:37}),'content-type':'application/json'};
+ const request=(id,method,body,h=headers)=>fetch(`${base}/${id}/profile`,{method,headers:h,...(body?{body:JSON.stringify(body)}:{})});
+ assert.equal((await request(8,'GET')).status,200);assert.equal((await request(9,'GET')).status,200);
+ assert.equal((await request(8,'PUT',{first_name:'Test'}, {'content-type':'application/json'})).status,401);
+ assert.equal((await request(8,'PUT',{role_id:37})).status,400);assert.equal(writes,0);
+ failAudit=true;assert.equal((await request(8,'PUT',{first_name:'Test'})).status,503);assert.equal(writes,0);failAudit=false;
+ assert.equal((await request(8,'PUT',{first_name:'Test',last_name:'User'})).status,200);assert.equal(writes,1);assert.equal(events[0].operation,'users.profile');
+ assert.equal((await request(9,'PUT',{first_name:'Global'})).status,200);assert.equal(writes,2);assert.equal(events[1].client_id,null);
+ clientAvailable=false;assert.equal((await request(8,'PUT',{first_name:'Denied'})).status,503);assert.equal(writes,2);clientAvailable=true;
+ revokeInTransaction=true;assert.equal((await request(8,'PUT',{first_name:'Denied'})).status,503);assert.equal(writes,2);revokeInTransaction=false;
+ assert.equal((await request(8,'PUT',{first_name:'Denied'})).status,403);assert.equal(writes,2);
+});

@@ -8,7 +8,7 @@ const safe=u=>({user_id:u.user_id,email:u.email,role_id:u.role_id,client_id:u.cl
 const parse=value=>typeof value==='string' && /^[1-9]\d*$/.test(value) && valid(Number(value)) ? Number(value) : null;
 
 // Isolated factory; deliberately never mounted from index.js.
-function createGlobalUserRouter({tokenService,User,loadRoles,clientExists,auditAction,recordDecision,hashPassword}) {
+function createGlobalUserRouter({tokenService,User,Profile,loadRoles,clientExists,auditAction,recordDecision,hashPassword}) {
   if(!tokenService || !User || typeof loadRoles!=='function' || typeof clientExists!=='function') throw new TypeError('Missing dependencies');
   const router=express.Router(), service=createUserCore(User,hashPassword ? {hashPassword} : undefined);
   router.use(createAuthenticationMiddleware({tokenService,loadUser: id=>User.findByPk(id)}));
@@ -27,6 +27,7 @@ function createGlobalUserRouter({tokenService,User,loadRoles,clientExists,auditA
     }catch(_){return res.sendStatus(503);}
   });
   const approvedRole=(roles,id)=>{const matches=roles.filter(r=>r.role_id===id && ['student','admin','useradmin'].includes(r.name));return valid(id) && matches.length===1 && roles.filter(r=>r.role_id===id).length===1 && roles.filter(r=>r.name===matches[0].name).length===1;};
+  const knownRole=(roles,id)=>{const matches=roles.filter(r=>r.role_id===id && ['student','admin','useradmin','superadmin'].includes(r.name));return valid(id) && matches.length===1 && roles.filter(r=>r.role_id===id).length===1 && roles.filter(r=>r.name===matches[0].name).length===1;};
   const input=(body,keys)=>body && typeof body==='object' && !Array.isArray(body) && Object.keys(body).length>0 && Object.keys(body).every(k=>keys.includes(k));
   async function checkActorAndRoles(res,transaction) {
     const options={transaction,lock:transaction?.LOCK?.UPDATE};
@@ -42,6 +43,28 @@ function createGlobalUserRouter({tokenService,User,loadRoles,clientExists,auditA
       await recordDecision({actor_id:res.locals.actorId,operation,resource_type:'user',resource_id:resourceId,client_id:clientId,result:'denied'});
       return res.sendStatus(403);
     } catch (_) {return res.sendStatus(503);}
+  }
+  if(Profile) {
+    if(typeof Profile.findOne!=='function'||typeof Profile.update!=='function')throw new TypeError('Invalid profile model');
+    router.get('/:id/profile',async(req,res)=>{try{
+      const id=parse(req.params.id);if(!id)return res.sendStatus(400);const target=await User.findByPk(id);if(!target)return res.sendStatus(404);
+      if(!knownRole(res.locals.roleRows,target.role_id)||(target.client_id!==null&&!valid(target.client_id)))return res.sendStatus(403);
+      const profile=await Profile.findOne({where:{user_id:id},attributes:['first_name','last_name']});
+      return profile?res.json({first_name:profile.first_name??null,last_name:profile.last_name??null}):res.sendStatus(404);
+    }catch(_){return res.sendStatus(503);}});
+    router.put('/:id/profile',async(req,res)=>{try{
+      const id=parse(req.params.id),body=req.body;if(!id||!input(body,['first_name','last_name'])||Object.values(body).some(value=>typeof value!=='string'||!value.trim()||value.length>100))return res.sendStatus(400);
+      const target=await User.findByPk(id);if(!target)return res.sendStatus(404);
+      if(!knownRole(res.locals.roleRows,target.role_id)||(target.client_id!==null&&!valid(target.client_id)))return res.sendStatus(403);
+      if(typeof auditAction!=='function')return res.sendStatus(503);
+      await auditAction({actor_id:res.locals.actorId,operation:'users.profile',resource_type:'user',resource_id:id,client_id:target.client_id,result:'success'},async transaction=>{
+        const currentRoles=await checkActorAndRoles(res,transaction),options={transaction,lock:transaction?.LOCK?.UPDATE},current=await User.findByPk(id,options);
+        if(!current||current.role_id!==target.role_id||current.client_id!==target.client_id||!knownRole(currentRoles,current.role_id)||(current.client_id!==null&&!await clientExists(current.client_id,options)))throw Error('Target changed');
+        const profile=await Profile.findOne({where:{user_id:id},...options});if(!profile){const error=Error('Missing profile');error.code='PROFILE_NOT_FOUND';throw error;}
+        const values=Object.fromEntries(Object.entries(body).map(([key,value])=>[key,value.trim()]));
+        const result=await Profile.update(values,{where:{user_id:id},transaction});if(result[0]!==1)throw Error('Ambiguous profile');
+      });return res.json({ok:true});
+    }catch(error){return res.sendStatus(error.code==='PROFILE_NOT_FOUND'?404:503);}});
   }
   router.get('/',async(req,res)=>{try{const clientId=req.query.client_id===undefined?undefined:parse(req.query.client_id);const roleId=req.query.role_id===undefined?undefined:parse(req.query.role_id);if((req.query.client_id!==undefined&&!clientId)||(req.query.role_id!==undefined&&!roleId))return res.sendStatus(400);if(roleId && res.locals.roleRows.filter(r=>r.role_id===roleId && ['student','admin','useradmin','superadmin'].includes(r.name)).length!==1)return res.sendStatus(400);const users=await service.listUsers(clientId,roleId);return res.json(users.map(safe));}catch(_){return res.sendStatus(503);}});
   router.get('/:id',async(req,res)=>{try{const id=parse(req.params.id);if(!id)return res.sendStatus(400);const user=await service.getUserById(id);return user?res.json(safe(user)):res.sendStatus(404);}catch(_){return res.sendStatus(503);}});
