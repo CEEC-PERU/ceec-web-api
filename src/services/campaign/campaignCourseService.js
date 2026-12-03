@@ -35,7 +35,7 @@ exports.createCampaignCourse = async (campaignCourseData) => {
   try {
     return await CampaignCourse.create(campaignCourseData);
   } catch (error) {
-    console.error(error);
+    throw error;
   }
 };
 

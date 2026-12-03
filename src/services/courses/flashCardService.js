@@ -20,7 +20,7 @@ exports.createFlashCard = async (flashCardData) => {
   try {
     return await FlashCard.create(flashCardData);
   } catch (error) {
-    console.error(error);
+    throw error;
   }
 };
 
