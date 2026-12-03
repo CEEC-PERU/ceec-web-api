@@ -63,6 +63,7 @@ if (process.env.SUPERADMIN_ENABLED === 'true') {
     tokenService:require('./src/authorization/token-service').getConfiguredTokenService(), sequelize,
     Audit:createAuditAdapter(sequelize), User:require('./src/models/userModel'),
     Role:require('./src/models/roleModel'), Client:require('./src/models/ClientModel'),
+    services:{campaign:require('./src/services/campaign/campaignService'),campaignModel:require('./src/models/campaignModel')},
   }});
 } else if (process.env.SUPERADMIN_ENABLED && process.env.SUPERADMIN_ENABLED !== 'false') {
   throw new Error('SUPERADMIN_ENABLED must be true or false');

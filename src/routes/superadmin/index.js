@@ -12,6 +12,7 @@ const {createGlobalEvaluationRouter,createGlobalPrequizRouter,createGlobalQuizRo
 function createSuperAdminRouter({tokenService,sequelize,Audit,User,Client,Role,hashPassword,services={}}) {
   if(!tokenService || !sequelize || !Audit || Audit.sequelize!==sequelize || !User || !Client || !Role || User.sequelize!==sequelize || Client.sequelize!==sequelize || Role.sequelize!==sequelize ||
      typeof User.findByPk!=='function' || typeof Client.findByPk!=='function' || typeof Role.findAll!=='function')throw new TypeError('Invalid administrative dependencies');
+  if(services.campaignModel && services.campaignModel.sequelize!==sequelize)throw new TypeError('Campaign must use the administrative database');
   const router=express.Router();
   const loadUser=(id,options={})=>User.findByPk(id,{...options,attributes:['user_id','role_id','client_id','is_blocked']});
   const loadRoles=(options={})=>Role.findAll({...options,attributes:['role_id','name']});
@@ -22,7 +23,7 @@ function createSuperAdminRouter({tokenService,sequelize,Audit,User,Client,Role,h
   router.use('/identity',createIdentityRouter(common));
   router.use('/clients',createGlobalClientRouter({...common,Client,auditAction}));
   router.use('/users',createGlobalUserRouter({tokenService,User,loadRoles,clientExists,auditAction,recordDecision,hashPassword}));
-  if(services.campaign)router.use('/campaigns',createGlobalCampaignRouter({...common,campaignService:services.campaign}));
+  if(services.campaign)router.use('/campaigns',createGlobalCampaignRouter({...common,campaignService:services.campaign,Campaign:services.campaignModel,auditAction:services.campaignModel?auditAction:undefined}));
   if(services.course)router.use('/courses',createGlobalCourseRouter({...common,service:services.course}));
   if(services.module)router.use('/modules',createGlobalModuleRouter({...common,service:services.module}));
   if(services.flashcard)router.use('/flashcards',createGlobalFlashcardRouter({...common,service:services.flashcard}));
