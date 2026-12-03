@@ -1,0 +1,31 @@
+'use strict';
+const {test}=require('node:test');const assert=require('node:assert/strict');const {randomBytes}=require('node:crypto');const express=require('express');
+const {createTokenService}=require('../src/authorization/token-service');const {createAuditedAction,createAuditDecisionRecorder}=require('../src/authorization/audit');const {createGlobalUserRouter}=require('../src/routes/users/globalUserRoutes');
+
+test('global user mutations require audit and roll back when audit fails',async t=>{
+  const tokenService=createTokenService({secret:randomBytes(32)}), users=new Map([[7,{user_id:7,role_id:37,client_id:null,is_blocked:false,email:'root@example.test'}],[8,{user_id:8,role_id:1,client_id:5,is_blocked:false,email:'s@example.test'}]]), audits=[];let failAudit=false,revokeBeforeTransaction=false,promoteTargetBeforeTransaction=false,moveTargetBeforeTransaction=false,changeCatalog=false,removeClient=false,clientAvailable=true;
+  const sequelize={transaction:async fn=>{if(revokeBeforeTransaction)users.set(7,{...users.get(7),role_id:2});if(promoteTargetBeforeTransaction)users.set(8,{...users.get(8),role_id:37});if(moveTargetBeforeTransaction)users.set(8,{...users.get(8),client_id:6});if(changeCatalog)roles.find(r=>r.role_id===2).name='superadmin';if(removeClient)clientAvailable=false;const transaction={ops:[],events:[]};const value=await fn(transaction);for(const op of transaction.ops)op();audits.push(...transaction.events);return value;}};
+  const Audit={create:async(event,{transaction})=>{if(failAudit)throw Error('offline');transaction.events.push(event);}};
+  const User={findByPk:async id=>users.get(id),findAll:async q=>[...users.values()].filter(u=>(!q.where?.client_id||u.client_id===q.where.client_id)&&(!q.where?.role_id||u.role_id===q.where.role_id)),create:async(data,{transaction})=>{const user={...data,user_id:9};transaction.ops.push(()=>users.set(9,user));return user;},update:async(data,{where,transaction})=>{if(!users.has(where.user_id)||users.get(where.user_id).role_id!==where.role_id||users.get(where.user_id).client_id!==where.client_id)return [0];transaction.ops.push(()=>users.set(where.user_id,{...users.get(where.user_id),...data}));return [1];}};
+  const roles=[{name:'student',role_id:1},{name:'admin',role_id:2},{name:'useradmin',role_id:3},{name:'superadmin',role_id:37}];
+  const deps={tokenService,User,loadRoles:async()=>roles,clientExists:async id=>id===5 && clientAvailable,hashPassword:async()=>'<synthetic-hash>'};
+  const app=express();app.use(express.json());app.use('/audited',createGlobalUserRouter({...deps,auditAction:createAuditedAction({sequelize,Audit}),recordDecision:createAuditDecisionRecorder({sequelize,Audit})}));app.use('/unaudited',createGlobalUserRouter(deps));
+  const server=app.listen(0,'127.0.0.1');await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject)});t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base=`http://127.0.0.1:${server.address().port}`,headers={authorization:tokenService.sign({id:7,role:37}),'content-type':'application/json'};
+  const request=(path,method,body)=>fetch(base+path,{method,headers,body:JSON.stringify(body)});
+  assert.equal((await request('/audited','POST',{email:'long@example.test',password:'x'.repeat(73),role_id:1,client_id:5})).status,400);assert.equal(users.size,2);assert.equal(audits.length,0);
+  assert.equal((await request('/audited','POST',{email:'unicode@example.test',password:'😀'.repeat(19),role_id:1,client_id:5})).status,400);assert.equal(users.size,2);
+  const filtered=await fetch(base+'/audited?client_id=5&role_id=1',{headers});assert.equal(filtered.status,200);assert.equal((await filtered.json()).length,1);
+  const empty=await fetch(base+'/audited?client_id=5&role_id=2',{headers});assert.equal((await empty.json()).length,0);
+  assert.equal((await request('/unaudited/8/block','PUT',{is_blocked:true})).status,503);assert.equal(users.get(8).is_blocked,false);
+  assert.equal((await request('/audited/8/block','PUT',{is_blocked:true})).status,200);assert.equal(users.get(8).is_blocked,true);assert.equal(audits[0].operation,'users.block');
+  failAudit=true;assert.equal((await request('/audited/8/role','PUT',{role_id:2})).status,503);assert.equal(users.get(8).role_id,1);assert.equal(audits.length,1);
+  failAudit=false;assert.equal((await request('/audited','POST',{email:'new@example.test',password:'not-a-real-password',role_id:1,client_id:5})).status,201);assert.equal(audits[1].operation,'users.create');assert.equal(JSON.stringify(audits).includes('password'),false);
+  assert.equal((await request('/audited/8/role','PUT',{role_id:37})).status,403);assert.equal(users.get(8).role_id,1);assert.equal(audits[2].result,'denied');assert.equal(audits[2].operation,'users.role');
+  changeCatalog=true;assert.equal((await request('/audited/8/block','PUT',{is_blocked:false})).status,503);assert.equal(users.get(8).is_blocked,true);assert.equal(audits.length,3);changeCatalog=false;roles.find(r=>r.role_id===2).name='admin';
+  removeClient=true;assert.equal((await request('/audited','POST',{email:'race@example.test',password:'not-a-real-password',role_id:1,client_id:5})).status,503);assert.equal(audits.length,3);assert.equal(users.size,3);removeClient=false;clientAvailable=true;
+  moveTargetBeforeTransaction=true;assert.equal((await request('/audited/8/block','PUT',{is_blocked:false})).status,503);assert.equal(users.get(8).is_blocked,true);assert.equal(audits.length,3);moveTargetBeforeTransaction=false;users.set(8,{...users.get(8),client_id:5});
+  revokeBeforeTransaction=true;assert.equal((await request('/audited/8/block','PUT',{is_blocked:false})).status,503);assert.equal(users.get(8).is_blocked,true);assert.equal(audits.length,3);
+  revokeBeforeTransaction=false;users.set(7,{...users.get(7),role_id:37});promoteTargetBeforeTransaction=true;
+  assert.equal((await request('/audited/8/block','PUT',{is_blocked:false})).status,503);assert.equal(users.get(8).is_blocked,true);assert.equal(users.get(8).role_id,37);assert.equal(audits.length,3);
+});

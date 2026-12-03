@@ -1,6 +1,7 @@
 const DocumentType = require('../../models/documentTypeModel');
 const Profile = require('../../models/profileModel');
 const User = require('../../models/userModel');
+const {profileQuery} = require('./profile-query');
 
 async function createProfile(profileData) {
   return Profile.create(profileData);
@@ -28,17 +29,7 @@ async function getDocumetTypes() {
 
 async function getAllUserProfileDataService(userId) {
   try {
-    const user = await User.findOne({
-      where: { user_id: userId },
-      include: [{
-        model: Profile,
-        required: true,
-        include: [{
-          model: DocumentType,
-          required: true
-        }]
-      }]
-    });
+    const user = await User.findOne(profileQuery(userId,{Profile,DocumentType}));
 
     if (user) return user;
 

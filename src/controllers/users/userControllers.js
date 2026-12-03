@@ -4,7 +4,9 @@ async function createUser(req, res) {
   try {
     const userData = req.body;
     const user = await userService.createUser(userData);
-    res.json(user);
+    const safeUser = user.toJSON ? user.toJSON() : { ...user };
+    delete safeUser.password;
+    res.json(safeUser);
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: 'Error al crear el usuario' });
@@ -17,7 +19,9 @@ async function createUserAdmin(req, res) {
   try {
     const userData = req.body;
     const user = await userService.createUserAdmin(userData);
-    res.json(user);
+    const safeUser = user.toJSON ? user.toJSON() : { ...user };
+    delete safeUser.password;
+    res.json(safeUser);
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: 'Error al crear el usuario' });
@@ -29,7 +33,9 @@ async function getUserById(req, res) {
     const userId = req.params.id;
     const user = await userService.getUserById(userId);
     if (user) {
-      res.json(user);
+      const safeUser = user.toJSON ? user.toJSON() : { ...user };
+      delete safeUser.password;
+      res.json(safeUser);
     } else {
       res.status(404).json({ message: 'Usuario no encontrado' });
     }
@@ -73,7 +79,7 @@ async function deleteUser(req, res) {
 
 async function getAllUsers(req, res) {
   try {
-    const users = await userService.getAllUsers();
+    const users = await userService.getAllUsers(req.userListScope);
     res.json(users);
   } catch (error) {
     console.error(error);
@@ -163,7 +169,7 @@ async function getUsersNotEnrolledInCourse(req, res) {
 
 async function getAllStudents(req, res) {
   try {
-    const students = await userService.getAllStudents();
+    const students = await userService.getAllStudents(req.userListScope);
     res.json(students);
   } catch (error) {
     console.error(error);
@@ -172,7 +178,7 @@ async function getAllStudents(req, res) {
 }
 
 async function getByRoleIdAndClientId(req, res){
-  const users = await userService.getByRoleIdAndClientId();
+  const users = await userService.getByRoleIdAndClientId(req.userListScope);
   res.json(users);
 }
 

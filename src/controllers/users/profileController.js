@@ -69,7 +69,9 @@ async function getAllUserProfileData(req, res) {
     const userProfile = await profileService.getAllUserProfileDataService(userId);
     if (userProfile.code === 404) {
       const user = await getUserById(userId);
-      res.json(user);
+      const safeUser = user && user.toJSON ? user.toJSON() : user && { ...user };
+      if (safeUser) delete safeUser.password;
+      res.json(safeUser);
     } else {
       res.json(userProfile);
     }

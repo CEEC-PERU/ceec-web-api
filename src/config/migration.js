@@ -1,4 +1,6 @@
 const { sequelize } = require('./database');
+const { shouldSyncSchema } = require('./schema-sync-config');
+const syncSchema = shouldSyncSchema(process.env.DB_SCHEMA_SYNC);
 const DocumentType = require('../models/documentTypeModel');
 const Course = require('../models/courseModel');
 const Evaluation = require('../models/evaluationModel')
@@ -17,10 +19,11 @@ const  preQuizzResultModel  = require('../models/preQuizzResultModel');
 async function authenticateDatabase() {
     try {
       await sequelize.authenticate();
-      await sequelize.sync();     //await sequelize.sync({ force: true }); //Esto creará las tablas; "force: true" elimina las tablas existentes
+      if (syncSchema) await sequelize.sync();
       console.log('Conexión a la base de datos establecida con éxito');
     } catch (error) {
       console.error('Error al conectar con la base de datos:', error);
+      throw error;
     }
   }
   module.exports = {

@@ -7,12 +7,12 @@ const Profile = require('../../models/profileModel');
 const bcrypt = require('bcrypt');
 const Module = require('../../models/moduleModel');
 const Client = require('../../models/ClientModel');
+const { createUserCore } = require('./userCore');
+const userCore = createUserCore(User);
 
 async function createUser(userData) {
   try {
-    const hashedPassword = await bcrypt.hash(userData.password, 10);
-    userData.password = hashedPassword;
-    return User.create(userData);
+    return await userCore.createUser(userData);
   } catch (error) {
     throw new Error('Error al crear el usuario');
   }
@@ -20,9 +20,7 @@ async function createUser(userData) {
 
 async function createUserAdmin(data) {
   try {
-    console.log(data); // Log the data object
     data.password = await bcrypt.hash(data.password, 10);
-    data.role_id = 3; 
     return await User.create({
       email: data.email,
       password: data.password,
@@ -75,19 +73,21 @@ async function getAllCourseStudentsWithDetails(course_id) {
 
 
 async function getUserById(userId) {
-  return User.findByPk(userId);
+  return userCore.getUserById(userId);
 }
 
 async function updateUser(userId, userData) {
-  return User.update(userData, { where: { user_id: userId } });
+  return userCore.updateUser(userId, userData);
 }
 
 async function deleteUser(userId) {
   return User.destroy({ where: { user_id: userId } });
 }
 
-async function getAllUsers() {
+async function getAllUsers(scope) {
+  if (!scope || !Number.isSafeInteger(scope.clientId) || scope.clientId <= 0 || !Array.isArray(scope.roleIds) || !scope.roleIds.length) throw new Error('Client scope required');
   return User.findAll({
+    where: { client_id: scope.clientId, role_id: scope.roleIds },
     include: [{
       model: Profile,
       attributes: ['first_name', 'last_name', 'phone', 'profile_picture'],
@@ -146,10 +146,12 @@ async function findUsersNotEnrolledInCourse(course_id) {
   }
 }
 
-async function getAllStudents() {
+async function getAllStudents(scope) {
+  if (!scope || !Number.isSafeInteger(scope.clientId) || scope.clientId <= 0 || !Number.isSafeInteger(scope.studentRoleId) || scope.studentRoleId <= 0) throw new Error('Client scope required');
   return User.findAll({
     where: {
-      role_id: 1
+      role_id: scope.studentRoleId,
+      client_id: scope.clientId
     },
     include: [{
       model: Profile,
@@ -163,11 +165,13 @@ async function getAllStudents() {
   });
 }
 
-async function getByRoleIdAndClientId() {
+async function getByRoleIdAndClientId(scope) {
+  if (!scope || !Number.isSafeInteger(scope.clientId) || scope.clientId <= 0 || !Number.isSafeInteger(scope.useradminRoleId) || scope.useradminRoleId <= 0) throw new Error('Client scope required');
   return await User.findAll({
     attributes: ['user_id', 'email', 'client_id' , 'role_id'],
     where: {
-      role_id: 3,
+      role_id: scope.useradminRoleId,
+      client_id: scope.clientId,
     },
     include: [
       {

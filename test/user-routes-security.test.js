@@ -1,0 +1,43 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const Module = require('node:module');
+const { randomBytes } = require('node:crypto');
+const express = require('express');
+const { createTokenService } = require('../src/authorization/token-service');
+
+test('actual user router denies unauthenticated and privileged field writes', async t => {
+  const secret = randomBytes(32).toString('hex');
+  const previous = process.env.JWT_SECRET; process.env.JWT_SECRET=secret;
+  t.after(()=>{if(previous===undefined)delete process.env.JWT_SECRET;else process.env.JWT_SECRET=previous;});
+  const tokens=createTokenService({secret}); let writes=0;
+  const actor={user_id:7,role_id:2,client_id:10,is_blocked:false};
+  const rows=[{role_id:1,name:'student'},{role_id:2,name:'admin'},{role_id:3,name:'useradmin'},{role_id:37,name:'superadmin'}];
+  const ctrl=new Proxy({}, {get:()=> (req,res)=>{writes++;res.json({ok:true});}});
+  const old=Module._load;
+  Module._load=function(name,parent,isMain){
+    if(name==='dotenv' || name.includes('/config/database'))throw Error('External configuration is forbidden in this test');
+    if(name==='../../controllers/users/userControllers')return ctrl;
+    if(name==='../../models/userModel' || name==='../models/userModel')return {findByPk:async()=>actor};
+    if(name==='../../models/roleModel')return {findAll:async()=>rows};
+    if(name==='../../models/ClientModel')return {findByPk:async()=>({client_id:10})};
+    return old.apply(this,arguments);
+  };
+  t.after(()=>{Module._load=old;});
+  const router=require('../src/routes/users/userRoutes');
+  const app=express();app.use(express.json());app.use('/api/users',router);
+  const server=app.listen(0,'127.0.0.1');await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base=`http://127.0.0.1:${server.address().port}/api/users`;
+  const post=async(path,body,token)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:token}:{})},body:JSON.stringify(body)});
+  const body={email:'test@example.test',password:'synthetic',role_id:37,client_id:10};
+  assert.equal((await post('/new',body)).status,401);
+  const token=tokens.sign({id:7,role:2,client_id:10});
+  assert.equal((await post('/new',body,token)).status,403);
+  assert.equal((await post('/createuserAdmin',body,token)).status,403);
+  assert.equal(writes,0);
+  assert.equal((await post('/new',{...body,role_id:1},token)).status,200);
+  assert.equal(writes,1);
+  assert.equal((await fetch(base+'/users/7',{method:'DELETE',headers:{authorization:token}})).status,409);
+  assert.equal(writes,1);
+});

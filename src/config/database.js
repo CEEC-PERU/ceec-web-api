@@ -1,5 +1,6 @@
 // config/database.js
 const { Sequelize } = require('sequelize');
+const { databaseTlsOptions } = require('./database-tls');
 require('dotenv').config();
 
 const sequelize = new Sequelize(process.env.DB_NAME || 'ceeclocal', process.env.DB_USER || 'postgres' , process.env.DB_PASSWORD || '12345', {
@@ -8,10 +9,7 @@ const sequelize = new Sequelize(process.env.DB_NAME || 'ceeclocal', process.env.
   //port: process.env.DB_PORT,
   dialect: 'postgres',
   dialectOptions: {
-    ssl: {
-      require: true,
-      rejectUnauthorized: false
-    }
+    ssl: databaseTlsOptions(process.env)
   },
   logging: false,
 });

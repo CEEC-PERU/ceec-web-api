@@ -1,18 +1,18 @@
+require('dotenv').config();
+require('./src/authorization/token-service').getConfiguredTokenService();
 const express = require('express');
 const http = require('http');
 const cors = require('cors');
 const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 4100;
-const jwt = require('jsonwebtoken')
 const { authenticateDatabase } = require('./src/config/migration');
 const morgan = require('morgan');
 const bcrypt = require('bcrypt');
-authenticateDatabase();
+const { startServer } = require('./src/config/server-start');
 
 const SocketService = require('./src/services/socketService');
 require('./src/models/relations')
-require('dotenv').config();
 
 app.use(cors());
 app.use(express.json());
@@ -55,16 +55,20 @@ app.use('/api/prequizz', require('./src/routes/courses/prequizzRoutes'));
 app.use('/api/dictionary', require('./src/routes/courses/dictionaryRoutes'));
 app.use('/api/clients', require('./src/routes/clients/clientsRoutes'));
 app.use('/api/auth', require('./src/routes/auth/auth-route'));
+if (process.env.SUPERADMIN_ENABLED === 'true') {
+  const { sequelize } = require('./src/config/database');
+  const { mountSuperAdmin, createAuditAdapter } = require('./src/routes/superadmin/mount');
+  const { createSuperAdminRouter } = require('./src/routes/superadmin');
+  mountSuperAdmin({app, enabled:process.env.SUPERADMIN_ENABLED, createRouter:createSuperAdminRouter, dependencies:{
+    tokenService:require('./src/authorization/token-service').getConfiguredTokenService(), sequelize,
+    Audit:createAuditAdapter(sequelize), User:require('./src/models/userModel'),
+    Role:require('./src/models/roleModel'), Client:require('./src/models/ClientModel'),
+  }});
+} else if (process.env.SUPERADMIN_ENABLED && process.env.SUPERADMIN_ENABLED !== 'false') {
+  throw new Error('SUPERADMIN_ENABLED must be true or false');
+}
 app.use('/api/notifications', require('./src/routes/notificacions/notificactionsRoutes'));
 SocketService(server);
 
-server.listen(PORT, () => {
-  console.log(`Server is running 🚀🚀🚀`);
- /* const password = '123456';
-  const saltRounds = 10;
-
-bcrypt.hash(password, saltRounds, function(err, hash) {
-  // Store hash in your password DB.
-  console.log(hash); // This is the encrypted password
-});*/
-});
+startServer({authenticateDatabase,server,port:PORT,announce:()=>console.log('Server is running')})
+  .catch(() => { console.error('Server startup failed'); process.exitCode=1; });

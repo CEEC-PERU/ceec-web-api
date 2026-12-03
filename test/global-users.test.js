@@ -1,0 +1,42 @@
+'use strict';
+const { test }=require('node:test');
+const assert=require('node:assert/strict');
+const {randomBytes}=require('node:crypto');
+const express=require('express');
+const bcrypt=require('bcrypt');
+const {createTokenService}=require('../src/authorization/token-service');
+const {createGlobalUserRouter}=require('../src/routes/users/globalUserRoutes');
+const {createGlobalClientRouter}=require('../src/routes/clients/globalClientRoutes');
+
+test('global user and client routes operate across synthetic tenants without privilege escalation',async t=>{
+  const tokens=createTokenService({secret:randomBytes(32)}),roles=[{name:'student',role_id:1},{name:'admin',role_id:2},{name:'useradmin',role_id:3},{name:'superadmin',role_id:37}];
+  const rows=new Map([[9,{user_id:9,role_id:37,client_id:null,is_blocked:false,email:'root@example.test'}],[1,{user_id:1,role_id:1,client_id:1,is_blocked:false,email:'a@example.test'}],[2,{user_id:2,role_id:2,client_id:2,is_blocked:false,email:'b@example.test'}]]);let writes=0;
+  const User={findByPk:async id=>rows.get(Number(id)),findAll:async q=>[...rows.values()].filter(x=>!q.where?.client_id||x.client_id===q.where.client_id),create:async d=>{writes++;const u={...d,user_id:50+writes};rows.set(u.user_id,u);return u;},update:async(d,q)=>{const u=rows.get(Number(q.where.user_id));if(!u)return [0];writes++;rows.set(u.user_id,{...u,...d});return [1];}};
+  const clients=new Map([[1,{client_id:1,name:'A'}],[2,{client_id:2,name:'B'}],[3,{client_id:3,name:'C'}]]);
+  const Client={findAll:async()=>[...clients.values()],findByPk:async id=>clients.get(Number(id))};
+  const auditAction=async(metadata,action)=>action({});
+  const app=express();app.use(express.json());app.use('/global/users',createGlobalUserRouter({tokenService:tokens,User,loadRoles:async()=>roles,clientExists:async id=>clients.has(id),auditAction,recordDecision:async()=>{}}));
+  app.use('/global/clients',createGlobalClientRouter({tokenService:tokens,loadUser:async id=>rows.get(id),loadRoles:async()=>roles,Client}));
+  const server=app.listen(0,'127.0.0.1');await new Promise((r,j)=>{server.once('listening',r);server.once('error',j)});t.after(()=>new Promise(r=>server.close(r)));
+  const base=`http://127.0.0.1:${server.address().port}/global/users`;
+  const req=async(id,path='',method='GET',body)=>fetch(base+path,{method,headers:{authorization:tokens.sign({id,role:37}),'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+  let result=await req(9);assert.equal(result.status,200);assert.equal((await result.json()).length,3);
+  const clientsResult=await fetch(`http://127.0.0.1:${server.address().port}/global/clients`,{headers:{authorization:tokens.sign({id:9,role:37})}});assert.equal(clientsResult.status,200);assert.equal((await clientsResult.json()).length,3);
+  result=await req(9,'?client_id=2');assert.equal((await result.json()).length,1);
+  for(const role_id of [1,2,3]) {const r=await req(9,'','POST',{email:`new${role_id}@example.test`,password:'synthetic-password',role_id,client_id:3});assert.equal(r.status,201);const data=await r.json();assert.equal(data.password,undefined);}
+  const afterCreation=await (await req(9,'?client_id=3')).json();assert.equal(afterCreation.length,3);assert.equal(afterCreation.every(u=>!Object.hasOwn(u,'password')),true);
+  assert.equal((await req(9,'/1','PATCH',{email:'edited@example.test'})).status,200);
+  assert.equal((await req(9,'/1')).status,200);
+  assert.equal((await req(9,'/999')).status,404);
+  assert.equal((await req(9,'/1/block','PUT',{is_blocked:true})).status,200);
+  assert.equal((await req(9,'/1/block','PUT',{is_blocked:false})).status,200);
+  assert.equal((await req(9,'/1/role','PUT',{role_id:3})).status,200);
+  const before=writes;assert.equal((await req(9,'/1/role','PUT',{role_id:37})).status,403);assert.equal(writes,before);
+  assert.equal((await req(9,'','POST',{email:'unknown@example.test',password:'synthetic-password',role_id:1,client_id:999})).status,404);assert.equal(writes,before);
+  assert.equal((await req(9,'/9/block','PUT',{is_blocked:true})).status,403);assert.equal(writes,before);
+  assert.equal((await req(2,'','POST',{email:'x@example.test',password:'synthetic-password',role_id:1,client_id:1})).status,403);assert.equal(writes,before);
+  rows.set(9,{...rows.get(9),is_blocked:true});assert.equal((await req(9)).status,403);
+  rows.set(9,{...rows.get(9),is_blocked:false});
+  rows.set(9,{...rows.get(9),role_id:2});assert.equal((await req(9)).status,403);
+  assert.equal((await bcrypt.compare('synthetic-password',[...rows.values()].find(x=>x.email==='new1@example.test').password)),true);
+});
